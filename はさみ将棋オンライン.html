@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>ネット対戦はさみ将棋</title>
+    <style>
+        body { display: flex; flex-direction: column; align-items: center; font-family: sans-serif; background: #f0f0f0; margin: 0; touch-action: manipulation; }
+        h2 { margin: 10px 0; }
+        #info { margin-bottom: 10px; font-weight: bold; text-align: center; font-size: 14px; }
+        #board {
+            display: grid; grid-template-columns: repeat(9, 1fr); grid-template-rows: repeat(9, 1fr);
+            width: 95vw; height: 95vw; max-width: 450px; max-height: 450px;
+            background-color: #f3cf8a; border: 2px solid #5d4037;
+        }
+        .cell { border: 1px solid #5d4037; display: flex; justify-content: center; align-items: center; }
+        .piece {
+            width: 80%; height: 80%; border-radius: 4px; display: flex; justify-content: center; 
+            align-items: center; font-weight: bold; font-size: 16px; box-shadow: 1px 1px 2px rgba(0,0,0,0.3);
+        }
+        .p1 { background: #ffecb3; color: #d32f2f; border: 2px solid #5d4037; transform: rotate(180deg); }
+        .p2 { background: #ffecb3; color: #5d4037; border: 2px solid #5d4037; }
+        .selected { background: #ff5252 !important; color: white !important; }
+        .movable { background: rgba(76, 175, 80, 0.5); border-radius: 50%; width: 40%; height: 40%; }
+        #role-indicator { background: #333; color: white; padding: 5px 10px; border-radius: 20px; margin-bottom: 10px; font-size: 12px; }
+    </style>
+</head>
+<body>
+
+<h2>ネット対戦はさみ将棋</h2>
+<div id="role-indicator">読み込み中...</div>
+<div id="info">
+    後手: <span style="color:#d32f2f">と</span> / 先手: <span>歩</span><br>
+    <span id="turn-text">同期中...</span>
+</div>
+<div id="board"></div>
+<button id="reset-btn" style="margin-top:20px; padding:10px 20px;">盤面リセット</button>
+
+<script type="module">
+    // Firebase SDKの読み込み
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+    import { getDatabase, ref, set, onValue } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+
+    // --- ここに自分のFirebase設定を貼り付けてください ---
+ // For Firebase JS SDK v7.20.0 and later, measurementId is optional
+const firebaseConfig = {
+  apiKey: "AIzaSyCX0_3OP3OcTTxdTc3bzXNyKCYMBIs69WM",
+  authDomain: "ogura-game.firebaseapp.com",
+  databaseURL: "https://ogura-game-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "ogura-game",
+  storageBucket: "ogura-game.firebasestorage.app",
+  messagingSenderId: "812870641118",
+  appId: "1:812870641118:web:920a8c73961cb2d57fa94f",
+  measurementId: "G-B1BECV820J"
+};
+    // --------------------------------------------------
+
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+    const gameRef = ref(db, 'hasami-shogi/room1');
+
+    // プレイヤー判定 (?p=1 なら後手, ?p=2 なら先手)
+    const urlParams = new URLSearchParams(window.location.search);
+    const myRole = parseInt(urlParams.get('p')) || 0; 
+    const roleIndicator = document.getElementById('role-indicator');
+    
+    if (myRole === 1) roleIndicator.innerText = "あなたは：後手（と金）";
+    else if (myRole === 2) roleIndicator.innerText = "あなたは：先手（歩）";
+    else roleIndicator.innerText = "観戦モード（URLに ?p=1 か ?p=2 を付けると操作できます）";
+
+    let board = [];
+    let turn = 2;
+    let selected = null;
+    let movableCells = [];
+
+    // 初期化関数
+    window.initGame = function() {
+        const initialBoard = Array(9).fill().map(() => Array(9).fill(0));
+        for(let i=0; i<9; i++) {
+            initialBoard[0][i] = 1; // 後手
+            initialBoard[8][i] = 2; // 先手
+        }
+        set(gameRef, { board: initialBoard, turn: 2 });
+    };
+
+    document.getElementById('reset-btn').onclick = initGame;
+
+    // Firebaseデータの受信
+    onValue(gameRef, (snapshot) => {
+        const data = snapshot.val();
+        if (data) {
+            board = data.board;
+            turn = data.turn;
+            draw();
+        } else {
+            initGame(); // データがない場合は初期化
+        }
+    });
+
+    function draw() {
+        const boardEl = document.getElementById('board');
+        boardEl.innerHTML = '';
+        for(let r=0; r<9; r++) {
+            for(let c=0; c<9; c++) {
+                const cell = document.createElement('div');
+                cell.className = 'cell';
+                cell.onclick = () => handleClick(r, c);
+
+                if (board[r][c] !== 0) {
+                    const piece = document.createElement('div');
+                    piece.className = `piece p${board[r][c]}`;
+                    piece.innerText = board[r][c] === 1 ? 'と' : '歩';
+                    if (selected && selected.r === r && selected.c === c) piece.classList.add('selected');
+                    cell.appendChild(piece);
+                } else if (movableCells.some(m => m.r === r && m.c === c)) {
+                    const hint = document.createElement('div');
+                    hint.className = 'movable';
+                    cell.appendChild(hint);
+                }
+                boardEl.appendChild(cell);
+            }
+        }
+        updateStatus();
+    }
+
+    function handleClick(r, c) {
+        if (turn !== myRole) return; // 自分の番でなければ無視
+
+        if (selected && movableCells.some(m => m.r === r && m.c === c)) {
+            executeMove(selected.r, selected.c, r, c);
+            return;
+        }
+        if (board[r][c] === turn) {
+            selected = {r, c};
+            calculateMovable(r, c);
+        } else {
+            selected = null;
+            movableCells = [];
+        }
+        draw();
+    }
+
+    function calculateMovable(row, col) {
+        movableCells = [];
+        const dirs = [[-1,0], [1,0], [0,-1], [0,1]];
+        dirs.forEach(([dr, dc]) => {
+            let r = row + dr, c = col + dc;
+            while(r>=0 && r<9 && c>=0 && c<9 && board[r][c] === 0) {
+                movableCells.push({r, c});
+                r += dr; c += dc;
+            }
+        });
+    }
+
+    function executeMove(fromR, fromC, toR, toC) {
+        board[toR][toC] = turn;
+        board[fromR][fromC] = 0;
+        
+        // 挟む判定
+        const opponent = 3 - turn;
+        const dirs = [[-1,0], [1,0], [0,-1], [0,1]];
+        dirs.forEach(([dr, dc]) => {
+            let targets = [];
+            let currR = toR + dr, currC = toC + dc;
+            while(currR>=0 && currR<9 && currC>=0 && currC<9 && board[currR][currC] === opponent) {
+                targets.push({r: currR, c: currC});
+                currR += dr; currC += dc;
+            }
+            if(currR>=0 && currR<9 && currC>=0 && currC<9 && board[currR][currC] === turn) {
+                targets.forEach(t => board[t.r][t.c] = 0);
+            }
+        });
+
+        // Firebaseに更新データを送信
+        set(gameRef, {
+            board: board,
+            turn: 3 - turn
+        });
+        selected = null;
+        movableCells = [];
+    }
+
+    function updateStatus() {
+        const p1Count = board.flat().filter(v => v === 1).length;
+        const p2Count = board.flat().filter(v => v === 2).length;
+        const turnTextEl = document.getElementById('turn-text');
+        
+        if (p1Count <= 1) turnTextEl.innerText = "先手（歩）の勝利！";
+        else if (p2Count <= 1) turnTextEl.innerText = "後手（と金）の勝利！";
+        else {
+            const turnName = turn === 2 ? '先手（歩）' : '後手（と金）';
+            turnTextEl.innerText = `${turnName}の番です\n(歩:${p2Count}枚 / と:${p1Count}枚)`;
+        }
+    }
+</script>
+</body>
+</html>
